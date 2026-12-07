@@ -392,7 +392,7 @@ type App struct {
 	db           *db.DB
 	connections  map[string]*db.DB
 	events       *event.Dispatcher
-	redis        *redis.Connections
+	redis        any
 	cache        *cache.Cache
 	namedCache   func(name string) (*cache.Cache, error)
 	features     *feature.Features
@@ -720,7 +720,11 @@ func (a *App) Context(ctx context.Context) context.Context {
 // database pools, Redis clients, queue connections, and daily log files. It
 // returns any errors joined with [errors.Join].
 func (a *App) Close() error {
-	errs := []error{a.shutDownTracing(), a.db.Close(), a.queue.Close(), a.redis.Close()}
+	var redisErr error
+	if rc, ok := a.redis.(interface{ Close() error }); ok {
+		redisErr = rc.Close()
+	}
+	errs := []error{a.shutDownTracing(), a.db.Close(), a.queue.Close(), redisErr}
 	for _, conn := range a.connections {
 		errs = append(errs, conn.Close())
 	}

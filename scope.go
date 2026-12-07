@@ -24,7 +24,6 @@ import (
 	"go.laravel.com/notification"
 	"go.laravel.com/process"
 	"go.laravel.com/queue"
-	"go.laravel.com/redis"
 	"go.laravel.com/slack"
 	"go.laravel.com/sms"
 	"go.laravel.com/storage"
@@ -115,7 +114,7 @@ func (a appScope) PasswordRule() rule.PasswordRule {
 	return a.app.passwordRule
 }
 
-func (a appScope) Redis() *redis.Connections {
+func (a appScope) Redis() any {
 	return a.app.redis
 }
 

@@ -200,10 +200,14 @@ func widened(value any) any {
 // rowKeys returns the keys that get recorded for the rows it returned. Get
 // records each row that the page reads, so a get that reads the page in
 // another way can't page.
-func rowKeys[T any](method string, keys *pageKeys, rows []T) ([][]any, error) {
-	if len(keys.rows) != len(rows) {
-		return nil, fmt.Errorf("db: %s pages by the keys of each row that the page's Get reads, but get returned %d rows for %d that Get read: read the page with Get, and return its rows in order", method, len(rows), len(keys.rows))
+func rowKeysCount(method string, keys *pageKeys, count int) ([][]any, error) {
+	if len(keys.rows) != count {
+		return nil, fmt.Errorf("db: %s pages by the keys of each row that the page's Get reads, but get returned %d rows for %d that Get read: read the page with Get, and return its rows in order", method, count, len(keys.rows))
 	}
 
 	return keys.rows, nil
+}
+
+func rowKeys[T any](method string, keys *pageKeys, rows []T) ([][]any, error) {
+	return rowKeysCount(method, keys, len(rows))
 }

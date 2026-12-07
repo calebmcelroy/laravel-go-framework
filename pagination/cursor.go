@@ -147,8 +147,7 @@ func encodeValue(value any) any {
 //
 // CursorPaginator marshals to JSON with items under data alongside path,
 // per_page, next_cursor, next_page_url, prev_cursor, and prev_page_url.
-type CursorPaginator[T any] struct {
-	items    []T
+type cursorPaginatorCore struct {
 	size     int
 	cursor   Cursor
 	previous Cursor
@@ -156,17 +155,24 @@ type CursorPaginator[T any] struct {
 	links    links
 }
 
+type CursorPaginator[T any] struct {
+	cursorPaginatorCore
+	items []T
+}
+
 // NewCursor creates a [CursorPaginator] for the requested page with previous
 // and next as the cursors for neighboring pages. Pass the zero [Cursor] for
 // previous or next when no neighboring page exists in that direction.
 func NewCursor[T any](items []T, page Page, previous, next Cursor) *CursorPaginator[T] {
 	return &CursorPaginator[T]{
-		items:    items,
-		size:     page.size(),
-		cursor:   page.Cursor,
-		previous: previous,
-		next:     next,
-		links:    newLinks(page, cmp.Or(page.Name, "cursor")),
+		cursorPaginatorCore: cursorPaginatorCore{
+			size:     page.size(),
+			cursor:   page.Cursor,
+			previous: previous,
+			next:     next,
+			links:    newLinks(page, cmp.Or(page.Name, "cursor")),
+		},
+		items: items,
 	}
 }
 
@@ -178,54 +184,54 @@ func (p *CursorPaginator[T]) Items() []T {
 // Map returns a new [CursorPaginator] with each item transformed by fn while
 // keeping the same cursors, page size, and links.
 func (p *CursorPaginator[T]) Map[U any](fn func(T) U) *CursorPaginator[U] {
-	return &CursorPaginator[U]{items: mapItems(p.items, fn), size: p.size, cursor: p.cursor, previous: p.previous, next: p.next, links: p.links}
+	return &CursorPaginator[U]{cursorPaginatorCore: p.cursorPaginatorCore, items: mapItems(p.items, fn)}
 }
 
 // PerPage returns the maximum number of items per page.
-func (p *CursorPaginator[T]) PerPage() int {
+func (p *cursorPaginatorCore) PerPage() int {
 	return p.size
 }
 
 // PageName returns the query parameter name used in generated page URLs.
-func (p *CursorPaginator[T]) PageName() string {
+func (p *cursorPaginatorCore) PageName() string {
 	return p.links.name
 }
 
 // OnFirstPage reports whether no page precedes the current page.
-func (p *CursorPaginator[T]) OnFirstPage() bool {
+func (p *cursorPaginatorCore) OnFirstPage() bool {
 	return p.previous.IsZero()
 }
 
 // HasMorePages reports whether at least one page follows the current page.
-func (p *CursorPaginator[T]) HasMorePages() bool {
+func (p *cursorPaginatorCore) HasMorePages() bool {
 	return !p.next.IsZero()
 }
 
 // PreviousCursor returns the [Cursor] for the previous page, or the zero
 // [Cursor] on the first page.
-func (p *CursorPaginator[T]) PreviousCursor() Cursor {
+func (p *cursorPaginatorCore) PreviousCursor() Cursor {
 	return p.previous
 }
 
 // NextCursor returns the [Cursor] for the next page, or the zero [Cursor] on
 // the last page.
-func (p *CursorPaginator[T]) NextCursor() Cursor {
+func (p *cursorPaginatorCore) NextCursor() Cursor {
 	return p.next
 }
 
 // PreviousPageURL returns the URL for the previous page, or an empty string on
 // the first page.
-func (p *CursorPaginator[T]) PreviousPageURL() string {
+func (p *cursorPaginatorCore) PreviousPageURL() string {
 	return deref(p.url(p.previous))
 }
 
 // NextPageURL returns the URL for the next page, or an empty string on the last
 // page.
-func (p *CursorPaginator[T]) NextPageURL() string {
+func (p *cursorPaginatorCore) NextPageURL() string {
 	return deref(p.url(p.next))
 }
 
-func (p *CursorPaginator[T]) url(c Cursor) *string {
+func (p *cursorPaginatorCore) url(c Cursor) *string {
 	if c.IsZero() {
 		return nil
 	}
@@ -234,39 +240,43 @@ func (p *CursorPaginator[T]) url(c Cursor) *string {
 	return &link
 }
 
+func (p cursorPaginatorCore) withQueryString() cursorPaginatorCore {
+	p.links = p.links.with(p.links.request)
+	return p
+}
+
+func (p cursorPaginatorCore) appends(values url.Values) cursorPaginatorCore {
+	p.links = p.links.with(values)
+	return p
+}
+
+func (p cursorPaginatorCore) withPath(path string) cursorPaginatorCore {
+	p.links.path = path
+	return p
+}
+
 // WithQueryString returns a copy of the paginator that preserves the request's
 // existing query parameters in generated page URLs.
 func (p *CursorPaginator[T]) WithQueryString() *CursorPaginator[T] {
-	c := *p
-	c.links = p.links.with(p.links.request)
-
-	return &c
+	return &CursorPaginator[T]{cursorPaginatorCore: p.cursorPaginatorCore.withQueryString(), items: p.items}
 }
 
 // Appends returns a copy of the paginator with values added to generated page
 // URLs. Each key replaces any value set for that key by an earlier call, and
 // empty values are omitted.
 func (p *CursorPaginator[T]) Appends(values url.Values) *CursorPaginator[T] {
-	c := *p
-	c.links = p.links.with(values)
-
-	return &c
+	return &CursorPaginator[T]{cursorPaginatorCore: p.cursorPaginatorCore.appends(values), items: p.items}
 }
 
 // WithPath returns a copy of the paginator whose page URLs are built from path
 // instead of the request URL.
 func (p *CursorPaginator[T]) WithPath(path string) *CursorPaginator[T] {
-	c := *p
-	c.links.path = path
-
-	return &c
+	return &CursorPaginator[T]{cursorPaginatorCore: p.cursorPaginatorCore.withPath(path), items: p.items}
 }
 
-// MarshalJSON encodes the paginator as JSON with its items under data and its
-// cursors and navigation URLs alongside it.
-func (p *CursorPaginator[T]) MarshalJSON() ([]byte, error) {
+func (p *cursorPaginatorCore) marshalJSON(data any) ([]byte, error) {
 	return json.Marshal(struct {
-		Data        []T     `json:"data"`
+		Data        any     `json:"data"`
 		Path        string  `json:"path"`
 		PerPage     int     `json:"per_page"`
 		NextCursor  *string `json:"next_cursor"`
@@ -274,7 +284,7 @@ func (p *CursorPaginator[T]) MarshalJSON() ([]byte, error) {
 		PrevCursor  *string `json:"prev_cursor"`
 		PrevPageURL *string `json:"prev_page_url"`
 	}{
-		Data:        nonNil(p.items),
+		Data:        data,
 		Path:        p.links.path,
 		PerPage:     p.size,
 		NextCursor:  encoded(p.next),
@@ -282,6 +292,12 @@ func (p *CursorPaginator[T]) MarshalJSON() ([]byte, error) {
 		PrevCursor:  encoded(p.previous),
 		PrevPageURL: p.url(p.previous),
 	})
+}
+
+// MarshalJSON encodes the paginator as JSON with its items under data and its
+// cursors and navigation URLs alongside it.
+func (p *CursorPaginator[T]) MarshalJSON() ([]byte, error) {
+	return p.cursorPaginatorCore.marshalJSON(nonNil(p.items))
 }
 
 func encoded(c Cursor) *string {
@@ -295,7 +311,7 @@ func encoded(c Cursor) *string {
 
 // ScrollMetadata returns the page positions used by Inertia infinite scroll.
 // CurrentPage holds the encoded cursor string, or 1 on the first page.
-func (p *CursorPaginator[T]) ScrollMetadata() ScrollMetadata {
+func (p *cursorPaginatorCore) ScrollMetadata() ScrollMetadata {
 	metadata := ScrollMetadata{PageName: p.links.name, CurrentPage: 1}
 	if !p.OnFirstPage() {
 		metadata.CurrentPage = p.cursor.String()

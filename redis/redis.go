@@ -193,7 +193,7 @@ func sameServer(a, b config.RedisConnection) bool {
 // application is what package redis reads from the application that a
 // context carries.
 type application interface {
-	Redis() *Connections
+	Redis() any
 }
 
 // From returns the [Connections] registry for the application attached to ctx.
@@ -202,7 +202,7 @@ type application interface {
 //
 // From panics if ctx does not carry an application scope.
 func From(ctx context.Context) *Connections {
-	return scope.Get[application](ctx, "redis.From").Redis()
+	return scope.Get[application](ctx, "redis.From").Redis().(*Connections)
 }
 
 // Default returns the [Client] for the application's "default" Redis
@@ -230,7 +230,7 @@ func Connection(ctx context.Context, name string) Client {
 }
 
 func client(ctx context.Context, function, name string) Client {
-	client, err := scope.Get[application](ctx, function).Redis().Client(name)
+	client, err := scope.Get[application](ctx, function).Redis().(*Connections).Client(name)
 	if err != nil {
 		panic(err)
 	}

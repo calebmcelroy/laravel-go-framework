@@ -246,11 +246,15 @@ func (p pages) scrollMetadata(previous int, hasMore bool) ScrollMetadata {
 // prev_page_url, next_page_url, and links. The from and to fields hold the
 // 1-based positions of the first and last items on the page, or null when the
 // page is empty.
-type Paginator[T any] struct {
-	items      []T
+type paginatorCore struct {
 	total      int
 	pages      pages
 	onEachSide int
+}
+
+type Paginator[T any] struct {
+	paginatorCore
+	items []T
 }
 
 // New creates a [Paginator] for a slice of items out of total matching items.
@@ -264,7 +268,10 @@ type Paginator[T any] struct {
 //	}
 //	return web.JSON(pagination.New(subscribers, total, page))
 func New[T any](items []T, total int, page Page) *Paginator[T] {
-	return &Paginator[T]{items: items, total: max(total, 0), pages: newPages(page), onEachSide: 3}
+	return &Paginator[T]{
+		paginatorCore: paginatorCore{total: max(total, 0), pages: newPages(page), onEachSide: 3},
+		items:         items,
+	}
 }
 
 // Items returns the items on the current page.
@@ -279,7 +286,7 @@ func (p *Paginator[T]) Items() []T {
 //		return PostSummary{ID: post.ID, Title: post.Title}
 //	})
 func (p *Paginator[T]) Map[U any](fn func(T) U) *Paginator[U] {
-	return &Paginator[U]{items: mapItems(p.items, fn), total: p.total, pages: p.pages, onEachSide: p.onEachSide}
+	return &Paginator[U]{paginatorCore: p.paginatorCore, items: mapItems(p.items, fn)}
 }
 
 func mapItems[T, U any](items []T, fn func(T) U) []U {
@@ -292,50 +299,50 @@ func mapItems[T, U any](items []T, fn func(T) U) []U {
 }
 
 // CurrentPage returns the 1-based number of the current page.
-func (p *Paginator[T]) CurrentPage() int {
+func (p *paginatorCore) CurrentPage() int {
 	return p.pages.current
 }
 
 // LastPage returns the 1-based number of the final page, or 1 when there are
 // no items.
-func (p *Paginator[T]) LastPage() int {
+func (p *paginatorCore) LastPage() int {
 	return max((p.total+p.pages.size-1)/p.pages.size, 1)
 }
 
 // PerPage returns the maximum number of items per page.
-func (p *Paginator[T]) PerPage() int {
+func (p *paginatorCore) PerPage() int {
 	return p.pages.size
 }
 
 // PageName returns the query parameter name used in generated page URLs.
-func (p *Paginator[T]) PageName() string {
+func (p *paginatorCore) PageName() string {
 	return p.pages.links.name
 }
 
 // Total returns the total number of items across all pages.
-func (p *Paginator[T]) Total() int {
+func (p *paginatorCore) Total() int {
 	return p.total
 }
 
 // HasMorePages reports whether at least one page follows the current page.
-func (p *Paginator[T]) HasMorePages() bool {
+func (p *paginatorCore) HasMorePages() bool {
 	return p.CurrentPage() < p.LastPage()
 }
 
 // URL returns the navigation URL for the given 1-based page number.
-func (p *Paginator[T]) URL(page int) string {
+func (p *paginatorCore) URL(page int) string {
 	return p.pages.url(page)
 }
 
 // PreviousPageURL returns the URL for the previous page, or an empty string on
 // the first page.
-func (p *Paginator[T]) PreviousPageURL() string {
+func (p *paginatorCore) PreviousPageURL() string {
 	return deref(p.pages.previousURL())
 }
 
 // NextPageURL returns the URL for the next page, or an empty string on the last
 // page.
-func (p *Paginator[T]) NextPageURL() string {
+func (p *paginatorCore) NextPageURL() string {
 	return deref(p.pages.nextURL(p.HasMorePages()))
 }
 
@@ -347,42 +354,50 @@ func deref(s *string) string {
 	return *s
 }
 
+func (p paginatorCore) withQueryString() paginatorCore {
+	p.pages.links = p.pages.links.with(p.pages.links.request)
+	return p
+}
+
+func (p paginatorCore) appends(values url.Values) paginatorCore {
+	p.pages.links = p.pages.links.with(values)
+	return p
+}
+
+func (p paginatorCore) withPath(path string) paginatorCore {
+	p.pages.links.path = path
+	return p
+}
+
+func (p paginatorCore) withOnEachSide(count int) paginatorCore {
+	p.onEachSide = max(count, 0)
+	return p
+}
+
 // WithQueryString returns a copy of the paginator that preserves the request's
 // existing query parameters, such as search terms or sort options, in generated
 // page URLs.
 func (p *Paginator[T]) WithQueryString() *Paginator[T] {
-	c := *p
-	c.pages.links = p.pages.links.with(p.pages.links.request)
-
-	return &c
+	return &Paginator[T]{paginatorCore: p.paginatorCore.withQueryString(), items: p.items}
 }
 
 // Appends returns a copy of the paginator with values added to generated page
 // URLs. Each key replaces any value set for that key by an earlier call, and
 // empty values are omitted.
 func (p *Paginator[T]) Appends(values url.Values) *Paginator[T] {
-	c := *p
-	c.pages.links = p.pages.links.with(values)
-
-	return &c
+	return &Paginator[T]{paginatorCore: p.paginatorCore.appends(values), items: p.items}
 }
 
 // WithPath returns a copy of the paginator whose page URLs are built from path
 // instead of the request URL, such as "/admin/users".
 func (p *Paginator[T]) WithPath(path string) *Paginator[T] {
-	c := *p
-	c.pages.links.path = path
-
-	return &c
+	return &Paginator[T]{paginatorCore: p.paginatorCore.withPath(path), items: p.items}
 }
 
 // OnEachSide returns a copy of the paginator that shows count page links on
 // each side of the current page in [Paginator.Links]. The default is 3.
 func (p *Paginator[T]) OnEachSide(count int) *Paginator[T] {
-	c := *p
-	c.onEachSide = max(count, 0)
-
-	return &c
+	return &Paginator[T]{paginatorCore: p.paginatorCore.withOnEachSide(count), items: p.items}
 }
 
 // Link represents one entry in a paginator's navigation bar: the previous-page
@@ -407,7 +422,7 @@ type Link struct {
 // Links returns the ordered navigation links for the paginator: the previous
 // link, the first and last two pages, the window of pages around the current
 // page, ellipsis gaps for skipped ranges, and the next link.
-func (p *Paginator[T]) Links() []Link {
+func (p *paginatorCore) Links() []Link {
 	current := p.CurrentPage()
 	previous := Link{URL: p.PreviousPageURL(), Label: "« Previous"}
 	if current > 1 {
@@ -433,7 +448,7 @@ func (p *Paginator[T]) Links() []Link {
 
 // windows returns the runs of page numbers, from and to, that Links shows,
 // as Laravel's URL window does.
-func (p *Paginator[T]) windows() [][2]int {
+func (p *paginatorCore) windows() [][2]int {
 	current, last, side := p.CurrentPage(), p.LastPage(), p.onEachSide
 	if last < side*2+8 {
 		return [][2]int{{1, last}}
@@ -480,19 +495,17 @@ func (l Link) encoded() any {
 	return encoded
 }
 
-// MarshalJSON encodes the paginator as JSON with its items under data and its
-// page metadata and navigation links alongside it.
-func (p *Paginator[T]) MarshalJSON() ([]byte, error) {
+func (p *paginatorCore) marshalJSON(data any, count int) ([]byte, error) {
 	links := p.Links()
 	encodedLinks := make([]any, len(links))
 	for i, link := range links {
 		encodedLinks[i] = link.encoded()
 	}
-	from, to := p.pages.rangeOf(len(p.items))
+	from, to := p.pages.rangeOf(count)
 
 	return json.Marshal(struct {
 		CurrentPage  int     `json:"current_page"`
-		Data         []T     `json:"data"`
+		Data         any     `json:"data"`
 		FirstPageURL string  `json:"first_page_url"`
 		From         *int    `json:"from"`
 		LastPage     int     `json:"last_page"`
@@ -506,7 +519,7 @@ func (p *Paginator[T]) MarshalJSON() ([]byte, error) {
 		Total        int     `json:"total"`
 	}{
 		CurrentPage:  p.CurrentPage(),
-		Data:         nonNil(p.items),
+		Data:         data,
 		FirstPageURL: p.URL(1),
 		From:         from,
 		LastPage:     p.LastPage(),
@@ -519,6 +532,12 @@ func (p *Paginator[T]) MarshalJSON() ([]byte, error) {
 		To:           to,
 		Total:        p.total,
 	})
+}
+
+// MarshalJSON encodes the paginator as JSON with its items under data and its
+// page metadata and navigation links alongside it.
+func (p *Paginator[T]) MarshalJSON() ([]byte, error) {
+	return p.paginatorCore.marshalJSON(nonNil(p.items), len(p.items))
 }
 
 // nonNil returns items, or an empty slice for nil, so data encodes as []
@@ -534,7 +553,7 @@ func nonNil[T any](items []T) []T {
 // ScrollMetadata returns the page positions used by Inertia infinite scroll.
 // If the current page is past the last page, PreviousPage is clamped to the
 // last page so the client skips empty pages in between.
-func (p *Paginator[T]) ScrollMetadata() ScrollMetadata {
+func (p *paginatorCore) ScrollMetadata() ScrollMetadata {
 	return p.pages.scrollMetadata(min(p.CurrentPage()-1, p.LastPage()), p.HasMorePages())
 }
 
@@ -544,10 +563,14 @@ func (p *Paginator[T]) ScrollMetadata() ScrollMetadata {
 //
 // SimplePaginator marshals to JSON like [Paginator], omitting last_page,
 // last_page_url, links, and total, and adding current_page_url.
-type SimplePaginator[T any] struct {
-	items   []T
+type simplePaginatorCore struct {
 	hasMore bool
 	pages   pages
+}
+
+type SimplePaginator[T any] struct {
+	simplePaginatorCore
+	items []T
 }
 
 // NewSimple creates a [SimplePaginator] for the requested page. Pass up to
@@ -561,7 +584,10 @@ func NewSimple[T any](items []T, page Page) *SimplePaginator[T] {
 		items = items[:pages.size]
 	}
 
-	return &SimplePaginator[T]{items: items, hasMore: hasMore, pages: pages}
+	return &SimplePaginator[T]{
+		simplePaginatorCore: simplePaginatorCore{hasMore: hasMore, pages: pages},
+		items:               items,
+	}
 }
 
 // Items returns the items on the current page.
@@ -572,83 +598,87 @@ func (p *SimplePaginator[T]) Items() []T {
 // Map returns a new [SimplePaginator] with each item transformed by fn while
 // keeping the same page metadata and links.
 func (p *SimplePaginator[T]) Map[U any](fn func(T) U) *SimplePaginator[U] {
-	return &SimplePaginator[U]{items: mapItems(p.items, fn), hasMore: p.hasMore, pages: p.pages}
+	return &SimplePaginator[U]{simplePaginatorCore: p.simplePaginatorCore, items: mapItems(p.items, fn)}
 }
 
 // CurrentPage returns the 1-based number of the current page.
-func (p *SimplePaginator[T]) CurrentPage() int {
+func (p *simplePaginatorCore) CurrentPage() int {
 	return p.pages.current
 }
 
 // PerPage returns the maximum number of items per page.
-func (p *SimplePaginator[T]) PerPage() int {
+func (p *simplePaginatorCore) PerPage() int {
 	return p.pages.size
 }
 
 // PageName returns the query parameter name used in generated page URLs.
-func (p *SimplePaginator[T]) PageName() string {
+func (p *simplePaginatorCore) PageName() string {
 	return p.pages.links.name
 }
 
 // HasMorePages reports whether at least one page follows the current page.
-func (p *SimplePaginator[T]) HasMorePages() bool {
+func (p *simplePaginatorCore) HasMorePages() bool {
 	return p.hasMore
 }
 
 // URL returns the navigation URL for the given 1-based page number.
-func (p *SimplePaginator[T]) URL(page int) string {
+func (p *simplePaginatorCore) URL(page int) string {
 	return p.pages.url(page)
 }
 
 // PreviousPageURL returns the URL for the previous page, or an empty string on
 // the first page.
-func (p *SimplePaginator[T]) PreviousPageURL() string {
+func (p *simplePaginatorCore) PreviousPageURL() string {
 	return deref(p.pages.previousURL())
 }
 
 // NextPageURL returns the URL for the next page, or an empty string on the last
 // page.
-func (p *SimplePaginator[T]) NextPageURL() string {
+func (p *simplePaginatorCore) NextPageURL() string {
 	return deref(p.pages.nextURL(p.hasMore))
+}
+
+func (p simplePaginatorCore) withQueryString() simplePaginatorCore {
+	p.pages.links = p.pages.links.with(p.pages.links.request)
+	return p
+}
+
+func (p simplePaginatorCore) appends(values url.Values) simplePaginatorCore {
+	p.pages.links = p.pages.links.with(values)
+	return p
+}
+
+func (p simplePaginatorCore) withPath(path string) simplePaginatorCore {
+	p.pages.links.path = path
+	return p
 }
 
 // WithQueryString returns a copy of the paginator that preserves the request's
 // existing query parameters in generated page URLs.
 func (p *SimplePaginator[T]) WithQueryString() *SimplePaginator[T] {
-	c := *p
-	c.pages.links = p.pages.links.with(p.pages.links.request)
-
-	return &c
+	return &SimplePaginator[T]{simplePaginatorCore: p.simplePaginatorCore.withQueryString(), items: p.items}
 }
 
 // Appends returns a copy of the paginator with values added to generated page
 // URLs. Each key replaces any value set for that key by an earlier call, and
 // empty values are omitted.
 func (p *SimplePaginator[T]) Appends(values url.Values) *SimplePaginator[T] {
-	c := *p
-	c.pages.links = p.pages.links.with(values)
-
-	return &c
+	return &SimplePaginator[T]{simplePaginatorCore: p.simplePaginatorCore.appends(values), items: p.items}
 }
 
 // WithPath returns a copy of the paginator whose page URLs are built from path
 // instead of the request URL.
 func (p *SimplePaginator[T]) WithPath(path string) *SimplePaginator[T] {
-	c := *p
-	c.pages.links.path = path
-
-	return &c
+	return &SimplePaginator[T]{simplePaginatorCore: p.simplePaginatorCore.withPath(path), items: p.items}
 }
 
-// MarshalJSON encodes the paginator as JSON with its items under data and its
-// page metadata and navigation URLs alongside it.
-func (p *SimplePaginator[T]) MarshalJSON() ([]byte, error) {
-	from, to := p.pages.rangeOf(len(p.items))
+func (p *simplePaginatorCore) marshalJSON(data any, count int) ([]byte, error) {
+	from, to := p.pages.rangeOf(count)
 
 	return json.Marshal(struct {
 		CurrentPage    int     `json:"current_page"`
 		CurrentPageURL string  `json:"current_page_url"`
-		Data           []T     `json:"data"`
+		Data           any     `json:"data"`
 		FirstPageURL   string  `json:"first_page_url"`
 		From           *int    `json:"from"`
 		NextPageURL    *string `json:"next_page_url"`
@@ -659,7 +689,7 @@ func (p *SimplePaginator[T]) MarshalJSON() ([]byte, error) {
 	}{
 		CurrentPage:    p.CurrentPage(),
 		CurrentPageURL: p.URL(p.CurrentPage()),
-		Data:           nonNil(p.items),
+		Data:           data,
 		FirstPageURL:   p.URL(1),
 		From:           from,
 		NextPageURL:    p.pages.nextURL(p.hasMore),
@@ -670,8 +700,14 @@ func (p *SimplePaginator[T]) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// MarshalJSON encodes the paginator as JSON with its items under data and its
+// page metadata and navigation URLs alongside it.
+func (p *SimplePaginator[T]) MarshalJSON() ([]byte, error) {
+	return p.simplePaginatorCore.marshalJSON(nonNil(p.items), len(p.items))
+}
+
 // ScrollMetadata returns the page positions used by Inertia infinite scroll.
-func (p *SimplePaginator[T]) ScrollMetadata() ScrollMetadata {
+func (p *simplePaginatorCore) ScrollMetadata() ScrollMetadata {
 	return p.pages.scrollMetadata(p.CurrentPage()-1, p.hasMore)
 }
 

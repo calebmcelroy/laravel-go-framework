@@ -818,14 +818,39 @@ func (q *Query) ChunkByIDDescFunc[T any](ctx context.Context, size int, key stri
 }
 
 func (q *Query) chunkByID[T any](ctx context.Context, size int, key string, desc bool, get func(context.Context, *Query) ([]T, error)) iter.Seq2[[]T, error] {
+	raw := q.ChunkByIDRaw(ctx, size, key, desc, reflect.TypeFor[T](), func(ctx context.Context, pq *Query) (reflect.Value, error) {
+		rows, err := get(ctx, pq)
+		if err != nil {
+			return reflect.Value{}, err
+		}
+		return reflect.ValueOf(rows), nil
+	})
 	return func(yield func([]T, error) bool) {
+		for rows, err := range raw {
+			if err != nil {
+				if !yield(nil, err) {
+					return
+				}
+				return
+			}
+			if !yield(rows.Interface().([]T), nil) {
+				return
+			}
+		}
+	}
+}
+
+// ChunkByIDRaw iterates in key-ordered pages of reflect.Value slices for
+// non-generic callers such as model.
+func (q *Query) ChunkByIDRaw(ctx context.Context, size int, key string, desc bool, rowType reflect.Type, get func(context.Context, *Query) (reflect.Value, error)) iter.Seq2[reflect.Value, error] {
+	return func(yield func(reflect.Value, error) bool) {
 		base := q.grouped()
 		column := q.qualify(key)
 		after := ">"
 		if desc {
 			after = "<"
 		}
-		types := keyTypes(q, reflect.TypeFor[T](), []string{column})
+		types := keyTypes(q, rowType, []string{column})
 		var last any
 		for n := range pageSizes(size, q.limit) {
 			page := base.clone()
@@ -840,13 +865,17 @@ func (q *Query) chunkByID[T any](ctx context.Context, size int, key string, desc
 
 			rows, err := get(ctx, page)
 			if err != nil {
-				yield(nil, err)
+				yield(reflect.Value{}, err)
 				return
 			}
 			read := len(keys.rows)
-			if read == 0 && len(rows) > 0 {
-				_, err = rowKeys("ChunkByID", keys, rows)
-				yield(nil, err)
+			rowCount := 0
+			if rows.IsValid() {
+				rowCount = rows.Len()
+			}
+			if read == 0 && rowCount > 0 {
+				_, err = rowKeysCount("ChunkByID", keys, rowCount)
+				yield(reflect.Value{}, err)
 				return
 			}
 			if read == 0 {
@@ -855,10 +884,10 @@ func (q *Query) chunkByID[T any](ctx context.Context, size int, key string, desc
 			// The next page starts after the last row the database returned,
 			// whichever of them get returns.
 			if last = keys.rows[read-1][0]; last == nil {
-				yield(nil, fmt.Errorf("db: ChunkByID pages by %s, but a row holds NULL in it: page by a column that can't be NULL", key))
+				yield(reflect.Value{}, fmt.Errorf("db: ChunkByID pages by %s, but a row holds NULL in it: page by a column that can't be NULL", key))
 				return
 			}
-			if len(rows) > 0 && !yield(rows, nil) || read < n {
+			if rowCount > 0 && !yield(rows, nil) || read < n {
 				return
 			}
 		}
@@ -927,13 +956,36 @@ func (q *Query) Chunk[T any](ctx context.Context, size int) iter.Seq2[[]T, error
 // ChunkFunc iterates in offset-based pages like [Query.Chunk], calling get to
 // load each page's rows.
 func (q *Query) ChunkFunc[T any](ctx context.Context, size int, get func(context.Context, *Query) ([]T, error)) iter.Seq2[[]T, error] {
+	raw := q.ChunkRaw(ctx, size, func(ctx context.Context, pq *Query) (reflect.Value, error) {
+		rows, err := get(ctx, pq)
+		if err != nil {
+			return reflect.Value{}, err
+		}
+		return reflect.ValueOf(rows), nil
+	})
 	return func(yield func([]T, error) bool) {
+		for rows, err := range raw {
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			if !yield(rows.Interface().([]T), nil) {
+				return
+			}
+		}
+	}
+}
+
+// ChunkRaw iterates in offset-based pages of reflect.Value slices for
+// non-generic callers such as model.
+func (q *Query) ChunkRaw(ctx context.Context, size int, get func(context.Context, *Query) (reflect.Value, error)) iter.Seq2[reflect.Value, error] {
+	return func(yield func(reflect.Value, error) bool) {
 		switch {
 		case len(q.orders) == 0:
-			yield(nil, errors.New("db: Chunk needs an order, so the pages don't overlap: add OrderBy, or use ChunkByID"))
+			yield(reflect.Value{}, errors.New("db: Chunk needs an order, so the pages don't overlap: add OrderBy, or use ChunkByID"))
 			return
 		case size < 1:
-			yield(nil, fmt.Errorf("db: Chunk needs a size of at least 1, but it was given %d", size))
+			yield(reflect.Value{}, fmt.Errorf("db: Chunk needs a size of at least 1, but it was given %d", size))
 			return
 		}
 
@@ -941,10 +993,14 @@ func (q *Query) ChunkFunc[T any](ctx context.Context, size int, get func(context
 		for n := range pageSizes(size, q.limit) {
 			rows, err := get(ctx, q.Offset(offset).Limit(n))
 			if err != nil {
-				yield(nil, err)
+				yield(reflect.Value{}, err)
 				return
 			}
-			if len(rows) > 0 && !yield(rows, nil) || len(rows) < n {
+			rowCount := 0
+			if rows.IsValid() {
+				rowCount = rows.Len()
+			}
+			if rowCount > 0 && !yield(rows, nil) || rowCount < n {
 				return
 			}
 			offset += n

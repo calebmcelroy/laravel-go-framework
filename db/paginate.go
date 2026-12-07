@@ -30,21 +30,38 @@ func (q *Query) Paginate[T any](ctx context.Context, page pagination.Page) (*pag
 // rows from the bounded query. Higher-level packages such as model pass a
 // custom loader to hydrate models and eager-loaded relationships.
 func (q *Query) PaginateFunc[T any](ctx context.Context, page pagination.Page, get func(context.Context, *Query) ([]T, error)) (*pagination.Paginator[T], error) {
-	counted := q.clone()
-	counted.limit, counted.offset = nil, 0
-	total, err := counted.Count(ctx)
+	items, total, err := q.PaginateRaw(ctx, page, reflect.TypeFor[T](), func(ctx context.Context, pq *Query) (reflect.Value, error) {
+		rows, err := get(ctx, pq)
+		if err != nil {
+			return reflect.Value{}, err
+		}
+		return reflect.ValueOf(rows), nil
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	items := []T{}
+	return pagination.New(items.Interface().([]T), total, page), nil
+}
+
+// PaginateRaw executes offset pagination using a non-generic slice loader for
+// callers such as model.
+func (q *Query) PaginateRaw(ctx context.Context, page pagination.Page, rowType reflect.Type, get func(context.Context, *Query) (reflect.Value, error)) (reflect.Value, int, error) {
+	counted := q.clone()
+	counted.limit, counted.offset = nil, 0
+	total, err := counted.Count(ctx)
+	if err != nil {
+		return reflect.Value{}, 0, err
+	}
+
+	items := reflect.MakeSlice(reflect.SliceOf(rowType), 0, 0)
 	if offset := page.Offset(); offset < total {
 		if items, err = get(ctx, q.Offset(offset).Limit(max(page.Size, 1))); err != nil {
-			return nil, err
+			return reflect.Value{}, 0, err
 		}
 	}
 
-	return pagination.New(items, total, page), nil
+	return items, total, nil
 }
 
 // SimplePaginate fetches the requested page of rows scanned into T plus one
@@ -57,12 +74,24 @@ func (q *Query) SimplePaginate[T any](ctx context.Context, page pagination.Page)
 // SimplePaginateFunc paginates like [Query.SimplePaginate], calling get to load
 // the page's rows from the bounded query.
 func (q *Query) SimplePaginateFunc[T any](ctx context.Context, page pagination.Page, get func(context.Context, *Query) ([]T, error)) (*pagination.SimplePaginator[T], error) {
-	items, err := get(ctx, q.Offset(page.Offset()).Limit(max(page.Size, 1)+1))
+	items, err := q.SimplePaginateRaw(ctx, page, func(ctx context.Context, pq *Query) (reflect.Value, error) {
+		rows, err := get(ctx, pq)
+		if err != nil {
+			return reflect.Value{}, err
+		}
+		return reflect.ValueOf(rows), nil
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	return pagination.NewSimple(items, page), nil
+	return pagination.NewSimple(items.Interface().([]T), page), nil
+}
+
+// SimplePaginateRaw executes simple pagination using a non-generic slice loader
+// for callers such as model.
+func (q *Query) SimplePaginateRaw(ctx context.Context, page pagination.Page, get func(context.Context, *Query) (reflect.Value, error)) (reflect.Value, error) {
+	return get(ctx, q.Offset(page.Offset()).Limit(max(page.Size, 1)+1))
 }
 
 // CursorPaginate fetches the page of rows after page.Cursor (or before it for a
@@ -89,6 +118,23 @@ func (q *Query) CursorPaginate[T any](ctx context.Context, page pagination.Page)
 // [Query.Get], which records each row's ordered columns for the cursors, and
 // returns them in the order Get read them.
 func (q *Query) CursorPaginateFunc[T any](ctx context.Context, page pagination.Page, get func(context.Context, *Query) ([]T, error)) (*pagination.CursorPaginator[T], error) {
+	rows, resolvedPage, previous, next, err := q.CursorPaginateRaw(ctx, page, reflect.TypeFor[T](), func(ctx context.Context, pq *Query) (reflect.Value, error) {
+		items, err := get(ctx, pq)
+		if err != nil {
+			return reflect.Value{}, err
+		}
+		return reflect.ValueOf(items), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return pagination.NewCursor(rows.Interface().([]T), resolvedPage, previous, next), nil
+}
+
+// CursorPaginateRaw executes cursor pagination using a non-generic slice loader
+// for callers such as model.
+func (q *Query) CursorPaginateRaw(ctx context.Context, page pagination.Page, rowType reflect.Type, get func(context.Context, *Query) (reflect.Value, error)) (reflect.Value, pagination.Page, pagination.Cursor, pagination.Cursor, error) {
 	orders := q.orders
 	if len(orders) == 0 {
 		orders = q.OrderBy(q.qualify("id")).orders
@@ -96,46 +142,51 @@ func (q *Query) CursorPaginateFunc[T any](ctx context.Context, page pagination.P
 	for _, o := range orders {
 		if o.column == "" {
 			raw, _ := o.sql(q.conn(ctx))
-			return nil, fmt.Errorf("db: CursorPaginate orders by columns only, but the query orders by %s", raw.SQL)
+			return reflect.Value{}, page, pagination.Cursor{}, pagination.Cursor{}, fmt.Errorf("db: CursorPaginate orders by columns only, but the query orders by %s", raw.SQL)
 		}
 	}
 
 	cursor := page.Cursor
-	if !cursorFits(q, cursor, orders, reflect.TypeFor[T]()) {
+	if !cursorFits(q, cursor, orders, rowType) {
 		cursor = pagination.Cursor{}
 	}
 	size := max(page.Size, 1)
-	rows, keys, err := cursorRows(ctx, q, orders, cursor, size, get)
+	rows, keys, err := cursorRowsRaw(ctx, q, orders, cursor, size, rowType, get)
 	if FailureOf(err) == InvalidValue && !cursor.IsZero() {
 		cursor = pagination.Cursor{}
-		rows, keys, err = cursorRows(ctx, q, orders, cursor, size, get)
+		rows, keys, err = cursorRowsRaw(ctx, q, orders, cursor, size, rowType, get)
 	}
 	if err != nil {
-		return nil, err
+		return reflect.Value{}, page, pagination.Cursor{}, pagination.Cursor{}, err
 	}
 	backwards := !cursor.IsZero() && cursor.Before
 	page.Cursor = cursor
 
-	hasMore := len(rows) > size
+	rowCount := rows.Len()
+	hasMore := rowCount > size
 	if hasMore {
-		rows, keys = rows[:size], keys[:size]
+		rows, keys = rows.Slice(0, size), keys[:size]
+		rowCount = size
 	}
 	if backwards {
-		slices.Reverse(rows)
+		swap := reflect.Swapper(rows.Interface())
+		for i, j := 0, rowCount-1; i < j; i, j = i+1, j-1 {
+			swap(i, j)
+		}
 		slices.Reverse(keys)
 	}
 
-	values := make([]map[string]any, len(rows))
+	values := make([]map[string]any, rowCount)
 	for i, row := range keys {
 		if values[i], err = cursorValues(row, orders); err != nil {
-			return nil, err
+			return reflect.Value{}, page, pagination.Cursor{}, pagination.Cursor{}, err
 		}
 	}
 
 	// A page read back from a cursor always has a page after it, and a page
 	// read forward from one always has a page before it.
 	var previous, next pagination.Cursor
-	if len(rows) > 0 {
+	if rowCount > 0 {
 		if !cursor.IsZero() && (!backwards || hasMore) {
 			previous = pagination.Cursor{Values: values[0], Before: true}
 		}
@@ -144,7 +195,7 @@ func (q *Query) CursorPaginateFunc[T any](ctx context.Context, page pagination.P
 		}
 	}
 
-	return pagination.NewCursor(rows, page, previous, next), nil
+	return rows, page, previous, next, nil
 }
 
 // cursorFits reports whether the cursor holds a value for each ordered
@@ -234,16 +285,16 @@ func fits(value any, t reflect.Type) bool {
 // PostgreSQL uuid, which fails the query with an InvalidValue. On
 // PostgreSQL, a failed query aborts the transaction it's in, so the query
 // runs in a savepoint there, and the transaction carries on when it fails.
-func cursorRows[T any](ctx context.Context, q *Query, orders []order, cursor pagination.Cursor, size int, get func(context.Context, *Query) ([]T, error)) ([]T, [][]any, error) {
+func cursorRowsRaw(ctx context.Context, q *Query, orders []order, cursor pagination.Cursor, size int, rowType reflect.Type, get func(context.Context, *Query) (reflect.Value, error)) (reflect.Value, [][]any, error) {
 	page := q.cursorPage(orders, cursor, !cursor.IsZero() && cursor.Before, size)
 	columns := make([]string, len(orders))
 	for i, o := range orders {
 		columns[i] = o.column
 	}
-	keys := &pageKeys{columns: columns, types: keyTypes(q, reflect.TypeFor[T](), columns)}
+	keys := &pageKeys{columns: columns, types: keyTypes(q, rowType, columns)}
 	page.keys = keys
 
-	var rows []T
+	var rows reflect.Value
 	var err error
 	conn := q.conn(ctx)
 	if cursor.IsZero() || conn.tx == nil || conn.dialect != Postgres || conn.guarded() {
@@ -256,9 +307,9 @@ func cursorRows[T any](ctx context.Context, q *Query, orders []order, cursor pag
 		})
 	}
 	if err != nil {
-		return nil, nil, err
+		return reflect.Value{}, nil, err
 	}
-	values, err := rowKeys("CursorPaginate", keys, rows)
+	values, err := rowKeysCount("CursorPaginate", keys, rows.Len())
 
 	return rows, values, err
 }
