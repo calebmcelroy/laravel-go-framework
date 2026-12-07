@@ -496,19 +496,18 @@ type scopeBuilder interface {
 }
 
 func (b *Builder[T]) start(q *db.Query) reflect.Type {
-	b.schema, b.query = schemaOf[T](), q
+	c := (*core)(b)
+	c.schema, c.query = schemaOf[T](), q
 
-	return b.schema.model
+	return c.schema.model
 }
 
 func (b *Builder[T]) built() *db.Query {
-	return b.query
+	return (*core)(b).query
 }
 
 func (b *Builder[T]) rows(ctx context.Context, column string, keys []any) (reflect.Value, error) {
-	models, err := b.WhereIn(column, keys).Get(ctx)
-
-	return reflect.ValueOf(models), err
+	return (*core)(b).whereIn(column, keys).getAll(ctx)
 }
 
 // applyScope returns q with the clauses of t's method called name, which
@@ -523,17 +522,28 @@ func applyScope(q *db.Query, t reflect.Type, s *schema, name, field string) *db.
 	return scope(q)
 }
 
+var dbQueryType = reflect.TypeFor[*db.Query]()
+
 // scopeOf returns the function that adds the clauses of t's method called
 // name to a query, and reports false when t has no method with that name
-// that takes and returns a *Builder of s's model.
+// taking and returning a *db.Query or a *Builder of s's model.
 func scopeOf(t reflect.Type, s *schema, name string) (func(q *db.Query) *db.Query, bool) {
 	method := reflect.New(t).MethodByName(name)
+	if !method.IsValid() {
+		return nil, false
+	}
+	mt := method.Type()
+	if mt.NumIn() == 1 && mt.NumOut() == 1 && mt.In(0) == dbQueryType && mt.Out(0) == dbQueryType {
+		return func(q *db.Query) *db.Query {
+			return q.Scope(func(q *db.Query) *db.Query {
+				return method.Call([]reflect.Value{reflect.ValueOf(q)})[0].Interface().(*db.Query)
+			})
+		}, true
+	}
+
 	var b scopeBuilder
-	if method.IsValid() {
-		mt := method.Type()
-		if mt.NumIn() == 1 && mt.NumOut() == 1 && mt.In(0) == mt.Out(0) && mt.In(0).Kind() == reflect.Pointer {
-			b, _ = reflect.New(mt.In(0).Elem()).Interface().(scopeBuilder)
-		}
+	if mt.NumIn() == 1 && mt.NumOut() == 1 && mt.In(0) == mt.Out(0) && mt.In(0).Kind() == reflect.Pointer {
+		b, _ = reflect.New(mt.In(0).Elem()).Interface().(scopeBuilder)
 	}
 	if b == nil || b.start(db.Table(s.table)) != s.model {
 		return nil, false
@@ -541,7 +551,7 @@ func scopeOf(t reflect.Type, s *schema, name string) (func(q *db.Query) *db.Quer
 
 	return func(q *db.Query) *db.Query {
 		return q.Scope(func(q *db.Query) *db.Query {
-			b := reflect.New(method.Type().In(0).Elem()).Interface().(scopeBuilder)
+			b := reflect.New(mt.In(0).Elem()).Interface().(scopeBuilder)
 			b.start(q)
 			return method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder).built()
 		})
@@ -650,27 +660,43 @@ func whereNotIn(q *db.Query, local string, sub *db.Query) *db.Query {
 // Use dot notation such as "posts.comments" to require a chain of related
 // models.
 func (b *Builder[T]) Has(relation string) *Builder[T] {
-	path, _ := b.schema.path(relation)
+	return (*Builder[T])((*core)(b).has(relation))
+}
 
-	return b.with(b.schema.has(b.query, path, true, nil, nil))
+func (c *core) has(relation string) *core {
+	path, _ := c.schema.path(relation)
+
+	return c.with(c.schema.has(c.query, path, true, nil, nil))
 }
 
 // OrHas adds a [Builder.Has] condition joined to preceding conditions with OR.
 func (b *Builder[T]) OrHas(relation string) *Builder[T] {
-	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.Has(relation) })
+	return (*Builder[T])((*core)(b).orHas(relation))
+}
+
+func (c *core) orHas(relation string) *core {
+	return c.orWhereGroup(func(q *core) *core { return q.has(relation) })
 }
 
 // DoesntHave keeps models that have no related model on relation.
 func (b *Builder[T]) DoesntHave(relation string) *Builder[T] {
-	path, _ := b.schema.path(relation)
+	return (*Builder[T])((*core)(b).doesntHave(relation))
+}
 
-	return b.with(b.schema.has(b.query, path, false, nil, nil))
+func (c *core) doesntHave(relation string) *core {
+	path, _ := c.schema.path(relation)
+
+	return c.with(c.schema.has(c.query, path, false, nil, nil))
 }
 
 // OrDoesntHave adds a [Builder.DoesntHave] condition joined to preceding
 // conditions with OR.
 func (b *Builder[T]) OrDoesntHave(relation string) *Builder[T] {
-	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.DoesntHave(relation) })
+	return (*Builder[T])((*core)(b).orDoesntHave(relation))
+}
+
+func (c *core) orDoesntHave(relation string) *core {
+	return c.orWhereGroup(func(q *core) *core { return q.doesntHave(relation) })
 }
 
 // WhereHas keeps models that have at least one related model matching query's
@@ -687,10 +713,15 @@ func (b *Builder[T]) OrDoesntHave(relation string) *Builder[T] {
 // concrete models implementing the relationship interface; WhereHas keeps only
 // models pointing to a matching row of type R.
 func (b *Builder[T]) WhereHas[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	path, _ := b.schema.path(relation)
-	checkRelated[R](b.schema, relation, "WhereHas")
+	checkRelated[R]((*core)(b).schema, relation, "WhereHas")
 
-	return b.with(b.schema.has(b.query, path, true, constrain(query), reflect.TypeFor[R]()))
+	return (*Builder[T])((*core)(b).whereHas(relation, constrain(query), reflect.TypeFor[R]()))
+}
+
+func (c *core) whereHas(relation string, query constraint, of reflect.Type) *core {
+	path, _ := c.schema.path(relation)
+
+	return c.with(c.schema.has(c.query, path, true, query, of))
 }
 
 // OrWhereHas adds a [Builder.WhereHas] condition joined to preceding
@@ -703,7 +734,11 @@ func (b *Builder[T]) WhereHas[R any](relation string, query func(*Builder[R]) *B
 //		}).
 //		Get(ctx)
 func (b *Builder[T]) OrWhereHas[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.WhereHas(relation, query) })
+	checkRelated[R]((*core)(b).schema, relation, "WhereHas")
+
+	return (*Builder[T])((*core)(b).orWhereGroup(func(q *core) *core {
+		return q.whereHas(relation, constrain(query), reflect.TypeFor[R]())
+	}))
 }
 
 // WhereDoesntHave keeps models that have no related model matching query's
@@ -715,16 +750,25 @@ func (b *Builder[T]) OrWhereHas[R any](relation string, query func(*Builder[R]) 
 //		}).
 //		Get(ctx)
 func (b *Builder[T]) WhereDoesntHave[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	path, _ := b.schema.path(relation)
-	checkRelated[R](b.schema, relation, "WhereDoesntHave")
+	checkRelated[R]((*core)(b).schema, relation, "WhereDoesntHave")
 
-	return b.with(b.schema.has(b.query, path, false, constrain(query), reflect.TypeFor[R]()))
+	return (*Builder[T])((*core)(b).whereDoesntHave(relation, constrain(query), reflect.TypeFor[R]()))
+}
+
+func (c *core) whereDoesntHave(relation string, query constraint, of reflect.Type) *core {
+	path, _ := c.schema.path(relation)
+
+	return c.with(c.schema.has(c.query, path, false, query, of))
 }
 
 // OrWhereDoesntHave adds a [Builder.WhereDoesntHave] condition joined to
 // preceding conditions with OR.
 func (b *Builder[T]) OrWhereDoesntHave[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.WhereDoesntHave(relation, query) })
+	checkRelated[R]((*core)(b).schema, relation, "WhereDoesntHave")
+
+	return (*Builder[T])((*core)(b).orWhereGroup(func(q *core) *core {
+		return q.whereDoesntHave(relation, constrain(query), reflect.TypeFor[R]())
+	}))
 }
 
 // WhereRelation keeps models that have at least one related model on relation
@@ -738,7 +782,7 @@ func (b *Builder[T]) OrWhereDoesntHave[R any](relation string, query func(*Build
 // span, matching [Builder.Where]. WhereRelation panics if relation does not
 // exist or is a morph_to relationship.
 func (b *Builder[T]) WhereRelation(relation, column, operator string, value any) *Builder[T] {
-	return b.whereRelation(relation, column, operator, value, true)
+	return (*Builder[T])((*core)(b).whereRelation(relation, column, operator, value, true))
 }
 
 // WhereRelationEq keeps models that have at least one related model on
@@ -746,23 +790,19 @@ func (b *Builder[T]) WhereRelation(relation, column, operator string, value any)
 //
 //	publishers, err := model.Query[User]().WhereRelationEq("posts", "published", true).Get(ctx)
 func (b *Builder[T]) WhereRelationEq(relation, column string, value any) *Builder[T] {
-	return b.whereRelation(relation, column, "=", value, true)
+	return (*Builder[T])((*core)(b).whereRelation(relation, column, "=", value, true))
 }
 
 // OrWhereRelation adds a [Builder.WhereRelation] condition joined to preceding
 // conditions with OR.
 func (b *Builder[T]) OrWhereRelation(relation, column, operator string, value any) *Builder[T] {
-	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] {
-		return q.WhereRelation(relation, column, operator, value)
-	})
+	return (*Builder[T])((*core)(b).orWhereRelation(relation, column, operator, value, true))
 }
 
 // OrWhereRelationEq adds a [Builder.WhereRelationEq] condition joined to
 // preceding conditions with OR.
 func (b *Builder[T]) OrWhereRelationEq(relation, column string, value any) *Builder[T] {
-	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] {
-		return q.WhereRelationEq(relation, column, value)
-	})
+	return (*Builder[T])((*core)(b).orWhereRelation(relation, column, "=", value, true))
 }
 
 // WhereDoesntHaveRelation keeps models that have no related model on relation
@@ -774,7 +814,7 @@ func (b *Builder[T]) OrWhereRelationEq(relation, column string, value any) *Buil
 // WhereDoesntHaveRelation panics if relation does not exist or is a morph_to
 // relationship.
 func (b *Builder[T]) WhereDoesntHaveRelation(relation, column, operator string, value any) *Builder[T] {
-	return b.whereRelation(relation, column, operator, value, false)
+	return (*Builder[T])((*core)(b).whereRelation(relation, column, operator, value, false))
 }
 
 // WhereDoesntHaveRelationEq keeps models that have no related model on
@@ -783,29 +823,31 @@ func (b *Builder[T]) WhereDoesntHaveRelation(relation, column, operator string, 
 //
 //	unflagged, err := model.Query[User]().WhereDoesntHaveRelationEq("posts", "status", "flagged").Get(ctx)
 func (b *Builder[T]) WhereDoesntHaveRelationEq(relation, column string, value any) *Builder[T] {
-	return b.whereRelation(relation, column, "=", value, false)
+	return (*Builder[T])((*core)(b).whereRelation(relation, column, "=", value, false))
 }
 
 // OrWhereDoesntHaveRelation adds a [Builder.WhereDoesntHaveRelation] condition
 // joined to preceding conditions with OR.
 func (b *Builder[T]) OrWhereDoesntHaveRelation(relation, column, operator string, value any) *Builder[T] {
-	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] {
-		return q.WhereDoesntHaveRelation(relation, column, operator, value)
-	})
+	return (*Builder[T])((*core)(b).orWhereRelation(relation, column, operator, value, false))
 }
 
 // OrWhereDoesntHaveRelationEq adds a [Builder.WhereDoesntHaveRelationEq]
 // condition joined to preceding conditions with OR.
 func (b *Builder[T]) OrWhereDoesntHaveRelationEq(relation, column string, value any) *Builder[T] {
-	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] {
-		return q.WhereDoesntHaveRelationEq(relation, column, value)
+	return (*Builder[T])((*core)(b).orWhereRelation(relation, column, "=", value, false))
+}
+
+func (c *core) orWhereRelation(relation, column, operator string, value any, exists bool) *core {
+	return c.orWhereGroup(func(q *core) *core {
+		return q.whereRelation(relation, column, operator, value, exists)
 	})
 }
 
-func (b *Builder[T]) whereRelation(relation, column, operator string, value any, exists bool) *Builder[T] {
-	path, last := b.schema.path(relation)
+func (c *core) whereRelation(relation, column, operator string, value any, exists bool) *core {
+	path, last := c.schema.path(relation)
 	if last.kind == morphTo {
-		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which can point to different tables: filter it with WhereHas[Model](%q, ...)", b.schema.name, last.name, relation))
+		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which can point to different tables: filter it with WhereHas[Model](%q, ...)", c.schema.name, last.name, relation))
 	}
 	related := schemaFor(last.related)
 	filter := func(q *db.Query) (*db.Query, loading) {
@@ -816,7 +858,7 @@ func (b *Builder[T]) whereRelation(relation, column, operator string, value any,
 		return q.Where(related.column(column), operator, value), loading{}
 	}
 
-	return b.with(b.schema.has(b.query, path, exists, filter, nil))
+	return c.with(c.schema.has(c.query, path, exists, filter, nil))
 }
 
 // HasCount keeps models whose related row count on relation satisfies operator
@@ -829,9 +871,13 @@ func (b *Builder[T]) whereRelation(relation, column, operator string, value any,
 // the condition. HasCount panics if operator is invalid or relation is
 // morph_to.
 func (b *Builder[T]) HasCount(relation, operator string, count int) *Builder[T] {
-	path, _ := b.schema.path(relation)
+	return (*Builder[T])((*core)(b).hasCount(relation, operator, count))
+}
 
-	return b.with(b.schema.hasCount(b.query, path, checkCount(operator), count, nil))
+func (c *core) hasCount(relation, operator string, count int) *core {
+	path, _ := c.schema.path(relation)
+
+	return c.with(c.schema.hasCount(c.query, path, checkCount(operator), count, nil))
 }
 
 // WhereHasCount keeps models whose count of related rows matching query
@@ -843,10 +889,11 @@ func (b *Builder[T]) HasCount(relation, operator string, count int) *Builder[T] 
 //		}).
 //		Get(ctx)
 func (b *Builder[T]) WhereHasCount[R any](relation, operator string, count int, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	path, _ := b.schema.path(relation)
-	checkRelated[R](b.schema, relation, "WhereHasCount")
+	c := (*core)(b)
+	path, _ := c.schema.path(relation)
+	checkRelated[R](c.schema, relation, "WhereHasCount")
 
-	return b.with(b.schema.hasCount(b.query, path, checkCount(operator), count, constrain(query)))
+	return (*Builder[T])(c.with(c.schema.hasCount(c.query, path, checkCount(operator), count, constrain(query))))
 }
 
 // counts are the operators that compare a number of related models, with
@@ -904,7 +951,7 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 // ascending order (fewest first), treating models with no related rows as 0.
 // OrderByCount panics if relation is a morph_to relationship.
 func (b *Builder[T]) OrderByCount(relation string) *Builder[T] {
-	return b.orderByCount(relation, "asc")
+	return (*Builder[T])((*core)(b).orderByCount(relation, "asc"))
 }
 
 // OrderByCountDesc sorts models by their related row count on relation in
@@ -912,15 +959,15 @@ func (b *Builder[T]) OrderByCount(relation string) *Builder[T] {
 //
 //	busiest, err := model.Query[User]().OrderByCountDesc("posts").Limit(10).Get(ctx)
 func (b *Builder[T]) OrderByCountDesc(relation string) *Builder[T] {
-	return b.orderByCount(relation, "desc")
+	return (*Builder[T])((*core)(b).orderByCount(relation, "desc"))
 }
 
 // orderByCount joins the number of each model's related rows, counted in
 // one grouped subquery, and sorts by it. A join rather than a subquery per
 // row keeps a relationship of a model to its own table, such as a
 // category's children, from reading the inner table as the outer one.
-func (b *Builder[T]) orderByCount(relation, direction string) *Builder[T] {
-	s := b.schema
+func (c *core) orderByCount(relation, direction string) *core {
+	s := c.schema
 	r := s.relation(relation)
 	if r.kind == morphTo {
 		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which refers to one model, so it has no count to order by", s.name, relation))
@@ -933,9 +980,9 @@ func (b *Builder[T]) orderByCount(relation, direction string) *Builder[T] {
 		SelectRaw("count(*) as laravel_count").
 		WhereNotNull(k.remote).
 		GroupBy(k.remote)
-	q := b.query.LeftJoinSub(counts, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
+	q := c.query.LeftJoinSub(counts, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
 
-	return b.with(q.OrderByRaw("coalesce(" + alias + ".laravel_count, 0) " + direction))
+	return c.with(q.OrderByRaw("coalesce(" + alias + ".laravel_count, 0) " + direction))
 }
 
 // compareCount reports whether n compares with count by operator.

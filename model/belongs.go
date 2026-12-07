@@ -18,13 +18,21 @@ import (
 // WhereBelongsTo panics if relation is not belongs_to or morph_to, or if
 // parent does not match the relationship type.
 func (b *Builder[T]) WhereBelongsTo(relation string, parent any) *Builder[T] {
-	return b.with(b.query.WhereGroup(b.schema.belongsTo(relation, parent, "WhereBelongsTo")))
+	return (*Builder[T])((*core)(b).whereBelongsTo(relation, parent))
 }
 
 // OrWhereBelongsTo adds a [Builder.WhereBelongsTo] condition joined to
 // preceding conditions with OR.
 func (b *Builder[T]) OrWhereBelongsTo(relation string, parent any) *Builder[T] {
-	return b.with(b.query.OrWhereGroup(b.schema.belongsTo(relation, parent, "OrWhereBelongsTo")))
+	return (*Builder[T])((*core)(b).orWhereBelongsTo(relation, parent))
+}
+
+func (c *core) whereBelongsTo(relation string, parent any) *core {
+	return c.with(c.query.WhereGroup(c.schema.belongsTo(relation, parent, "WhereBelongsTo")))
+}
+
+func (c *core) orWhereBelongsTo(relation string, parent any) *core {
+	return c.with(c.query.OrWhereGroup(c.schema.belongsTo(relation, parent, "OrWhereBelongsTo")))
 }
 
 // belongsTo returns the conditions that s's relationship refers to parent:

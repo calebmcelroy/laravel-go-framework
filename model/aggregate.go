@@ -33,22 +33,17 @@ type aggregateLoad struct {
 // WithCount panics if any relation does not exist, is a morph_to relationship,
 // or has no matching count field on T.
 func (b *Builder[T]) WithCount(relations ...string) *Builder[T] {
-	c := b
-	for _, relation := range relations {
-		c = c.withAggregate(relation, "count", "", nil)
-	}
-
-	return c
+	return (*Builder[T])((*core)(b).withCount(relations...))
 }
 
 // WithCountQuery populates each model's count field for relation like
 // [Builder.WithCount], counting only related models that match query's
 // clauses, such as approved comments.
 func (b *Builder[T]) WithCountQuery[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	b.schema.aggregated(relation, "count", "")
-	checkRelated[R](b.schema, relation, "WithCountQuery")
+	(*core)(b).schema.aggregated(relation, "count", "")
+	checkRelated[R]((*core)(b).schema, relation, "WithCountQuery")
 
-	return b.withAggregate(relation, "count", "", constrain(query))
+	return (*Builder[T])((*core)(b).withAggregate(relation, "count", "", constrain(query)))
 }
 
 // WithSum computes the sum of column across each model's related rows without
@@ -66,7 +61,7 @@ func (b *Builder[T]) WithCountQuery[R any](relation string, query func(*Builder[
 // Models with no related rows receive nil for a pointer field (or 0 for a value
 // field).
 func (b *Builder[T]) WithSum(relation, column string) *Builder[T] {
-	return b.withAggregate(relation, "sum", column, nil)
+	return (*Builder[T])((*core)(b).withAggregate(relation, "sum", column, nil))
 }
 
 // WithAvg computes the average of column across each model's related rows and
@@ -74,21 +69,21 @@ func (b *Builder[T]) WithSum(relation, column string) *Builder[T] {
 // pointer type such as *float64 when a model may have no related rows, in
 // which case the field remains nil.
 func (b *Builder[T]) WithAvg(relation, column string) *Builder[T] {
-	return b.withAggregate(relation, "avg", column, nil)
+	return (*Builder[T])((*core)(b).withAggregate(relation, "avg", column, nil))
 }
 
 // WithMin computes the minimum value of column across each model's related
 // rows and stores the result in the field tagged model:"min=relation.column".
 // Use a pointer field when a model may have no related rows so it remains nil.
 func (b *Builder[T]) WithMin(relation, column string) *Builder[T] {
-	return b.withAggregate(relation, "min", column, nil)
+	return (*Builder[T])((*core)(b).withAggregate(relation, "min", column, nil))
 }
 
 // WithMax computes the maximum value of column across each model's related
 // rows and stores the result in the field tagged model:"max=relation.column".
 // Use a pointer field when a model may have no related rows so it remains nil.
 func (b *Builder[T]) WithMax(relation, column string) *Builder[T] {
-	return b.withAggregate(relation, "max", column, nil)
+	return (*Builder[T])((*core)(b).withAggregate(relation, "max", column, nil))
 }
 
 // WithExists populates each model's boolean field (*bool or bool) tagged
@@ -96,7 +91,18 @@ func (b *Builder[T]) WithMax(relation, column string) *Builder[T] {
 // without loading the related models. Using *bool with omitzero leaves the
 // field out of JSON when unloaded while still encoding false when loaded.
 func (b *Builder[T]) WithExists(relations ...string) *Builder[T] {
-	c := b
+	return (*Builder[T])((*core)(b).withExists(relations...))
+}
+
+func (c *core) withCount(relations ...string) *core {
+	for _, relation := range relations {
+		c = c.withAggregate(relation, "count", "", nil)
+	}
+
+	return c
+}
+
+func (c *core) withExists(relations ...string) *core {
 	for _, relation := range relations {
 		c = c.withAggregate(relation, "exists", "", nil)
 	}
@@ -116,13 +122,13 @@ func (b *Builder[T]) WithExists(relations ...string) *Builder[T] {
 // When querying multiple models, prefer [Builder.WithCount] to load counts in
 // a single query.
 func LoadCount[T any](ctx context.Context, m *T, relations ...string) error {
-	return query[T]().WithCount(relations...).load(ctx, values(m))
+	return (*core)(query[T]()).withCount(relations...).load(ctx, values(m))
 }
 
 // LoadExists populates model:"exists=relation" fields on an already-loaded
 // model, as described by [Builder.WithExists].
 func LoadExists[T any](ctx context.Context, m *T, relations ...string) error {
-	return query[T]().WithExists(relations...).load(ctx, values(m))
+	return (*core)(query[T]()).withExists(relations...).load(ctx, values(m))
 }
 
 // LoadSum populates the model:"sum=relation.column" field on an already-loaded
@@ -130,25 +136,25 @@ func LoadExists[T any](ctx context.Context, m *T, relations ...string) error {
 //
 //	err := model.LoadSum(ctx, &user, "posts", "votes")
 func LoadSum[T any](ctx context.Context, m *T, relation, column string) error {
-	return query[T]().WithSum(relation, column).load(ctx, values(m))
+	return (*core)(query[T]()).withAggregate(relation, "sum", column, nil).load(ctx, values(m))
 }
 
 // LoadAvg populates the model:"avg=relation.column" field on an already-loaded
 // model, as described by [Builder.WithAvg].
 func LoadAvg[T any](ctx context.Context, m *T, relation, column string) error {
-	return query[T]().WithAvg(relation, column).load(ctx, values(m))
+	return (*core)(query[T]()).withAggregate(relation, "avg", column, nil).load(ctx, values(m))
 }
 
 // LoadMin populates the model:"min=relation.column" field on an already-loaded
 // model, as described by [Builder.WithMin].
 func LoadMin[T any](ctx context.Context, m *T, relation, column string) error {
-	return query[T]().WithMin(relation, column).load(ctx, values(m))
+	return (*core)(query[T]()).withAggregate(relation, "min", column, nil).load(ctx, values(m))
 }
 
 // LoadMax populates the model:"max=relation.column" field on an already-loaded
 // model, as described by [Builder.WithMax].
 func LoadMax[T any](ctx context.Context, m *T, relation, column string) error {
-	return query[T]().WithMax(relation, column).load(ctx, values(m))
+	return (*core)(query[T]()).withAggregate(relation, "max", column, nil).load(ctx, values(m))
 }
 
 // values returns m as the one model to load into.
@@ -156,13 +162,13 @@ func values[T any](m *T) []reflect.Value {
 	return []reflect.Value{reflect.ValueOf(m).Elem()}
 }
 
-func (b *Builder[T]) withAggregate(relation, fn, column string, query constraint) *Builder[T] {
-	r, _ := b.schema.aggregated(relation, fn, column)
+func (c *core) withAggregate(relation, fn, column string, query constraint) *core {
+	r, _ := c.schema.aggregated(relation, fn, column)
 	if column != "" {
 		schemaFor(r.related).column(column)
 	}
 
-	return b.withLoading(loading{aggregates: []aggregateLoad{{relation, fn, column, query}}})
+	return c.withLoading(loading{aggregates: []aggregateLoad{{relation, fn, column, query}}})
 }
 
 // aggregated returns the relationship called name, and its field tagged

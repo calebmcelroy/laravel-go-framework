@@ -34,9 +34,9 @@ func constrain[R any](query func(*Builder[R]) *Builder[R]) constraint {
 	return func(q *db.Query) (*db.Query, loading) {
 		var l loading
 		q = q.Scope(func(q *db.Query) *db.Query {
-			b := query(&Builder[R]{schema: schemaOf[R](), query: q})
-			l = b.loading
-			return b.query
+			c := (*core)(query(&Builder[R]{schema: schemaOf[R](), query: q}))
+			l = c.loading
+			return c.query
 		})
 		return q, l
 	}
@@ -50,13 +50,17 @@ func constrain[R any](query func(*Builder[R]) *Builder[R]) constraint {
 // Use dot notation such as "comments.user" to load nested relationships. With
 // panics if any relationship name does not exist on the corresponding model.
 func (b *Builder[T]) With(relations ...string) *Builder[T] {
+	return (*Builder[T])((*core)(b).withRelations(relations...))
+}
+
+func (c *core) withRelations(relations ...string) *core {
 	loads := make([]load, len(relations))
 	for i, relation := range relations {
-		b.schema.path(relation)
+		c.schema.path(relation)
 		loads[i] = load{path: relation}
 	}
 
-	return b.withLoading(loading{loads: loads})
+	return c.withLoading(loading{loads: loads})
 }
 
 // WithQuery eager-loads relation with additional query clauses applied to the
@@ -74,16 +78,16 @@ func (b *Builder[T]) With(relations ...string) *Builder[T] {
 // relationship, set R to one of the concrete models implementing the
 // relationship interface; query applies only to rows of type R.
 func (b *Builder[T]) WithQuery[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	checkRelated[R](b.schema, relation, "WithQuery")
+	checkRelated[R]((*core)(b).schema, relation, "WithQuery")
 
-	return b.withLoading(loading{loads: []load{{relation, constrain(query), reflect.TypeFor[R]()}}})
+	return (*Builder[T])((*core)(b).withLoading(loading{loads: []load{{relation, constrain(query), reflect.TypeFor[R]()}}}))
 }
 
-func (b *Builder[T]) withLoading(l loading) *Builder[T] {
-	c := *b
-	c.loading = loading{slices.Concat(b.loading.loads, l.loads), slices.Concat(b.loading.aggregates, l.aggregates)}
+func (c *core) withLoading(l loading) *core {
+	copied := *c
+	copied.loading = loading{slices.Concat(c.loading.loads, l.loads), slices.Concat(c.loading.aggregates, l.aggregates)}
 
-	return &c
+	return &copied
 }
 
 // Load eager-loads relations onto an already-loaded model, replacing any
@@ -95,13 +99,13 @@ func (b *Builder[T]) withLoading(l loading) *Builder[T] {
 //	}
 //	err = model.Load(ctx, &post, "comments.user")
 func Load[T any](ctx context.Context, m *T, relations ...string) error {
-	return query[T]().With(relations...).load(ctx, values(m))
+	return (*core)(query[T]()).withRelations(relations...).load(ctx, values(m))
 }
 
 // LoadMany eager-loads relations onto every model in models using one query
 // per relationship, replacing any values already stored in those fields.
 func LoadMany[T any](ctx context.Context, models []T, relations ...string) error {
-	return query[T]().With(relations...).loadAll(ctx, models)
+	return (*core)(query[T]()).withRelations(relations...).loadValues(ctx, reflect.ValueOf(models))
 }
 
 // LoadQuery eager-loads relation onto an already-loaded model with additional
@@ -111,13 +115,13 @@ func LoadMany[T any](ctx context.Context, models []T, relations ...string) error
 //		return q.Latest("id").Limit(5)
 //	})
 func LoadQuery[T, R any](ctx context.Context, m *T, relation string, clauses func(*Builder[R]) *Builder[R]) error {
-	return query[T]().WithQuery(relation, clauses).load(ctx, values(m))
+	return (*core)(query[T]().WithQuery(relation, clauses)).load(ctx, values(m))
 }
 
 // LoadManyQuery eager-loads relation onto every model in models with
 // additional clauses using a single query, applying Limit per parent model.
 func LoadManyQuery[T, R any](ctx context.Context, models []T, relation string, clauses func(*Builder[R]) *Builder[R]) error {
-	return query[T]().WithQuery(relation, clauses).loadAll(ctx, models)
+	return (*core)(query[T]().WithQuery(relation, clauses)).loadValues(ctx, reflect.ValueOf(models))
 }
 
 // LoadMissing loads only the requested relationships whose fields on m are
@@ -131,17 +135,17 @@ func LoadManyQuery[T, R any](ctx context.Context, models []T, relation string, c
 // loaded onto every related model whose nested field is nil, even if the
 // parent relationship was already loaded.
 func LoadMissing[T any](ctx context.Context, m *T, relations ...string) error {
-	b := query[T]().With(relations...)
+	c := (*core)(query[T]()).withRelations(relations...)
 
-	return b.schema.loadMissing(ctx, values(m), b.loading.loads)
+	return c.schema.loadMissing(ctx, values(m), c.loading.loads)
 }
 
 // LoadManyMissing loads only the missing relationships across models, running
 // one query per relationship for the subset of models that need it.
 func LoadManyMissing[T any](ctx context.Context, models []T, relations ...string) error {
-	b := query[T]().With(relations...)
+	c := (*core)(query[T]()).withRelations(relations...)
 
-	return b.schema.loadMissing(ctx, elems(reflect.ValueOf(models)), b.loading.loads)
+	return c.schema.loadMissing(ctx, elems(reflect.ValueOf(models)), c.loading.loads)
 }
 
 // loadMissing loads each relationship into the models whose field for it
@@ -180,9 +184,9 @@ func (s *schema) loadMissing(ctx context.Context, models []reflect.Value, loads 
 	return nil
 }
 
-// loadAll loads the builder's relationships and counts into models.
-func (b *Builder[T]) loadAll(ctx context.Context, models []T) error {
-	return b.load(ctx, elems(reflect.ValueOf(models)))
+// loadValues loads the builder's relationships and counts into a slice reflect.Value.
+func (c *core) loadValues(ctx context.Context, models reflect.Value) error {
+	return c.load(ctx, elems(models))
 }
 
 // elems returns the elements of list, a slice, as addressable values to
@@ -196,8 +200,8 @@ func elems(list reflect.Value) []reflect.Value {
 	return values
 }
 
-func (b *Builder[T]) load(ctx context.Context, models []reflect.Value) error {
-	return b.schema.load(ctx, models, b.loading)
+func (c *core) load(ctx context.Context, models []reflect.Value) error {
+	return c.schema.load(ctx, models, c.loading)
 }
 
 // load loads l into models, which are addressable values of s's type.

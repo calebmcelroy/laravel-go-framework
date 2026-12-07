@@ -124,8 +124,9 @@ type schema struct {
 	// embeds are the fields tagged db:",embed", which span several columns.
 	embeds []embed
 	// model is the model's type: the type itself, or the model an element
-	// type embeds.
-	model reflect.Type
+	// type embeds. element is always the queried Go type itself.
+	model   reflect.Type
+	element reflect.Type
 	// join is an element type's join row, or nil for a model.
 	join *joinRow
 	// routeColumn is the column a RouteKeyName method names, or "" for the
@@ -237,7 +238,7 @@ func readSchema(t reflect.Type) *schema {
 		panic(fmt.Sprintf("model: a model is a struct with an ID field, but %s is a %s", t, t.Kind()))
 	}
 
-	s := &schema{name: t.Name(), table: db.TableName(t.Name()), model: t}
+	s := &schema{name: t.Name(), table: db.TableName(t.Name()), model: t, element: t}
 	embedded, join, isElement := elementOf(t)
 	if isElement {
 		s.name, s.table, s.model = embedded.Type.Name(), db.TableName(embedded.Type.Name()), embedded.Type

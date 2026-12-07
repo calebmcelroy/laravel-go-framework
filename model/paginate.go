@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 
-	"go.laravel.com/db"
 	"go.laravel.com/pagination"
 )
 
@@ -13,14 +12,24 @@ import (
 //
 //	posts, err := model.Query[Post]().Latest("id").Paginate(r, r.Page(15))
 func (b *Builder[T]) Paginate(ctx context.Context, page pagination.Page) (*pagination.Paginator[T], error) {
-	return b.query.PaginateFunc(b.context(ctx), page, b.page)
+	items, total, err := (*core)(b).paginate(ctx, page)
+	if err != nil {
+		return nil, err
+	}
+
+	return pagination.New(items.Interface().([]T), total, page), nil
 }
 
 // SimplePaginate loads the requested page into a
 // [*pagination.SimplePaginator], fetching one extra row instead of running a
 // count query to determine whether another page follows.
 func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (*pagination.SimplePaginator[T], error) {
-	return b.query.SimplePaginateFunc(b.context(ctx), page, b.page)
+	items, err := (*core)(b).simplePaginate(ctx, page)
+	if err != nil {
+		return nil, err
+	}
+
+	return pagination.NewSimple(items.Interface().([]T), page), nil
 }
 
 // CursorPaginate loads the page of models after or before page.Cursor into a
@@ -29,10 +38,10 @@ func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (
 //
 //	posts, err := model.Query[Post]().Latest("created_at").Latest("id").CursorPaginate(r, r.Page(15))
 func (b *Builder[T]) CursorPaginate(ctx context.Context, page pagination.Page) (*pagination.CursorPaginator[T], error) {
-	return b.query.CursorPaginateFunc(b.context(ctx), page, b.page)
-}
+	items, resolvedPage, previous, next, err := (*core)(b).cursorPaginate(ctx, page)
+	if err != nil {
+		return nil, err
+	}
 
-// page reads a page's models as Get reads any query's models.
-func (b *Builder[T]) page(ctx context.Context, q *db.Query) ([]T, error) {
-	return b.with(q).Get(ctx)
+	return pagination.NewCursor(items.Interface().([]T), resolvedPage, previous, next), nil
 }

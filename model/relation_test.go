@@ -1937,3 +1937,54 @@ func TestWhereRelationFiltersBySingleRelatedCondition(t *testing.T) {
 		}
 	})
 }
+
+type queryScopedComment struct {
+	ID        int64  `json:"id"`
+	ArticleID int64  `json:"article_id"`
+	UserID    int64  `json:"user_id"`
+	Body      string `json:"body"`
+	Approved  bool   `json:"approved"`
+}
+
+func (queryScopedComment) TableName() string { return "modeltest_comments" }
+
+func (queryScopedComment) ApprovedOnly(q *db.Query) *db.Query {
+	return q.WhereEq("modeltest_comments.approved", true)
+}
+
+type queryScopedArticle struct {
+	ID       int64                `json:"id"`
+	Title    string               `json:"title"`
+	Comments []queryScopedComment `json:"comments" model:"has_many,foreign_key=article_id,scope=ApprovedOnly"`
+}
+
+func (queryScopedArticle) TableName() string { return "modeltest_articles" }
+
+func TestQueryScopeTagAndBuilder(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+
+		articles, err := model.Query[queryScopedArticle]().
+			With("comments").
+			WhereEq("id", b.hello.ID).
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(articles) != 1 || len(articles[0].Comments) != 2 {
+			t.Fatalf("expected 2 approved comments via *db.Query scope tag, got %+v", articles)
+		}
+
+		approved, err := model.Query[queryScopedComment]().
+			Scope(model.QueryScope[queryScopedComment]((queryScopedComment{}).ApprovedOnly)).
+			WhereEq("article_id", b.hello.ID).
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(approved) != 2 {
+			t.Fatalf("expected 2 approved comments via QueryScope, got %d", len(approved))
+		}
+	})
+}

@@ -49,20 +49,40 @@ func FromRouteBy[T any](r Request, param, column string) (T, error) {
 //
 //	post, err := model.Related[models.Post](&user, "posts").FromRoute(r, "post")
 func (b *Builder[T]) FromRoute(r Request, param string) (T, error) {
-	if fielded, ok := r.(interface{ RouteField(string) string }); ok {
-		if column := fielded.RouteField(param); column != "" {
-			return b.FromRouteBy(r, param, column)
-		}
+	v, err := (*core)(b).fromRoute(r, param)
+	var zero T
+	if err != nil {
+		return zero, err
 	}
 
-	return b.findBy(r, b.schema.routeKey(), r.PathValue(param))
+	return v.Interface().(T), nil
 }
 
 // FromRouteBy resolves the model matching both the builder's clauses and the
 // route parameter param on column, returning [*db.NotFoundError] if parsing
 // fails or no row matches.
 func (b *Builder[T]) FromRouteBy(r Request, param, column string) (T, error) {
-	return b.findBy(r, b.schema.field(column), r.PathValue(param))
+	v, err := (*core)(b).fromRouteBy(r, param, column)
+	var zero T
+	if err != nil {
+		return zero, err
+	}
+
+	return v.Interface().(T), nil
+}
+
+func (c *core) fromRoute(r Request, param string) (reflect.Value, error) {
+	if fielded, ok := r.(interface{ RouteField(string) string }); ok {
+		if column := fielded.RouteField(param); column != "" {
+			return c.fromRouteBy(r, param, column)
+		}
+	}
+
+	return c.findBy(r, c.schema.routeKey(), r.PathValue(param))
+}
+
+func (c *core) fromRouteBy(r Request, param, column string) (reflect.Value, error) {
+	return c.findBy(r, c.schema.field(column), r.PathValue(param))
 }
 
 // RouteKey returns the route parameter value for value: the specified column
@@ -96,14 +116,13 @@ func RouteKey(value any, column string) (any, error) {
 
 // findBy returns the model whose field holds text, parsed to the field's
 // type.
-func (b *Builder[T]) findBy(ctx context.Context, f field, text string) (T, error) {
+func (c *core) findBy(ctx context.Context, f field, text string) (reflect.Value, error) {
 	key, ok := parse(f.typ, text)
 	if !ok {
-		var zero T
-		return zero, &db.NotFoundError{Table: b.schema.table}
+		return reflect.Value{}, &db.NotFoundError{Table: c.schema.table}
 	}
 
-	return b.Where(f.Column, "=", key).First(ctx)
+	return c.where(f.Column, "=", key).one(ctx, 1)
 }
 
 // routeKey returns the field that a route parameter finds the model by.
